@@ -1,0 +1,217 @@
+import streamlit as st
+import pandas as pd
+import random
+
+# ===== CONFIGURATION =====
+st.set_page_config(
+    page_title="Bài tập phát âm tiếng Anh",
+    page_icon="🎧",
+    layout="wide"
+)
+
+# Link CSV từ Google Sheets (đã convert sang CSV export link)
+SHEET_URL = "https://docs.google.com/spreadsheets/d/1V_5EkMtSUzqmCEmWq2X7VxSd9TNGn2OQBQRNvO-DAKY/export?format=csv"
+
+# ===== DATA LOADING =====
+@st.cache_data
+def load_data():
+    try:
+        df = pd.read_csv(SHEET_URL)
+        df.columns = df.columns.str.strip()  # Clean column names
+        return df
+    except Exception as e:
+        st.error(f"❌ Không thể tải dữ liệu: {str(e)}")
+        return pd.DataFrame()
+
+# ===== EXERCISE GENERATOR =====
+def create_pronunciation_exercise(df, sound_type):
+    """
+    Tạo bài tập phát âm theo yêu cầu:
+    - 4 từ có cùng chữ cái đại diện
+    - 3 từ cùng nhóm âm, 1 từ khác nhóm âm
+    """
+    
+    # Filter theo loại âm được chọn
+    filtered_df = df[df['Loại âm'].str.lower() == sound_type.lower()]
+    
+    if filtered_df.empty:
+        return None, f"Không có dữ liệu cho loại âm: {sound_type}"
+    
+    # Nhóm theo chữ cái đại diện
+    letter_groups = filtered_df.groupby('Chữ cái đại diện')
+    
+    # Tìm nhóm chữ cái có đủ từ để tạo bài tập
+    suitable_letters = []
+    for letter, group in letter_groups:
+        # Cần ít nhất 2 nhóm âm khác nhau
+        sound_groups = group['Âm phân tích'].unique()
+        if len(sound_groups) >= 2:
+            # Kiểm tra xem có đủ từ không
+            main_sound = group['Âm phân tích'].mode()[0]  # Nhóm âm chính (xuất hiện nhiều nhất)
+            main_words = group[group['Âm phân tích'] == main_sound]
+            other_words = group[group['Âm phân tích'] != main_sound]
+            
+            if len(main_words) >= 3 and len(other_words) >= 1:
+                suitable_letters.append((letter, group, main_sound))
+    
+    if not suitable_letters:
+        return None, f"Không đủ dữ liệu để tạo bài tập cho loại âm {sound_type}"
+    
+    # Chọn ngẫu nhiên một nhóm chữ cái phù hợp
+    selected_letter, selected_group, main_sound = random.choice(suitable_letters)
+    
+    # Lấy 3 từ có cùng âm chính
+    main_words = selected_group[selected_group['Âm phân tích'] == main_sound]
+    chosen_main = main_words.sample(3)
+    
+    # Lấy 1 từ có âm khác
+    other_words = selected_group[selected_group['Âm phân tích'] != main_sound]
+    chosen_other = other_words.sample(1)
+    
+    # Kết hợp và xáo trộn
+    exercise_words = pd.concat([chosen_main, chosen_other]).sample(frac=1).reset_index(drop=True)
+    
+    # Thêm thông tin đáp án
+    correct_answer = None
+    for i, row in exercise_words.iterrows():
+        if row['Âm phân tích'] != main_sound:
+            correct_answer = i + 1  # A=1, B=2, C=3, D=4
+            break
+    
+    return {
+        'words': exercise_words,
+        'correct_answer': correct_answer,
+        'letter': selected_letter,
+        'main_sound': main_sound,
+        'different_sound': chosen_other.iloc[0]['Âm phân tích']
+    }, None
+
+# ===== STREAMLIT UI =====
+def main():
+    # Header
+    st.title("🎧 Bài tập phát âm tiếng Anh tự động")
+    st.markdown("### Tìm từ có phần gạch chân phát âm khác với các từ còn lại")
+    
+    # Load data
+    df = load_data()
+    
+    if df.empty:
+        st.error("❌ Không thể tải dữ liệu từ Google Sheets!")
+        st.stop()
+    
+    # Sidebar - Settings
+    with st.sidebar:
+        st.header("⚙️ Cài đặt")
+        
+        # Show data info
+        with st.expander("📊 Thông tin dữ liệu"):
+            st.write(f"**Tổng số từ:** {len(df)}")
+            st.write(f"**Các loại âm có sẵn:**")
+            for sound_type in sorted(df['Loại âm'].unique()):
+                count = len(df[df['Loại âm'] == sound_type])
+                st.write(f"- {sound_type}: {count} từ")
+        
+        # Sound type selection
+        sound_types = sorted(df['Loại âm'].dropna().unique())
+        selected_sound = st.selectbox(
+            "🔊 Chọn loại âm muốn luyện:",
+            sound_types,
+            help="Chọn nhóm âm bạn muốn tập trung luyện tập"
+        )
+        
+        # Exercise count
+        exercise_count = st.number_input(
+            "📝 Số bài tập muốn tạo:",
+            min_value=1,
+            max_value=10,
+            value=1,
+            help="Chọn số lượng bài tập muốn tạo cùng lúc"
+        )
+    
+    # Main content area
+    col1, col2 = st.columns([1, 1])
+    
+    with col1:
+        generate_btn = st.button(
+            "🎯 Tạo bài tập mới",
+            type="primary",
+            use_container_width=True
+        )
+    
+    with col2:
+        show_answer = st.checkbox("👁️ Hiển thị đáp án", value=False)
+    
+    # Generate exercises
+    if generate_btn:
+        st.markdown("---")
+        
+        for exercise_num in range(exercise_count):
+            with st.container():
+                st.subheader(f"📚 Bài tập {exercise_num + 1}")
+                
+                with st.spinner("Đang tạo bài tập..."):
+                    result, error = create_pronunciation_exercise(df, selected_sound)
+                
+                if error:
+                    st.warning(f"⚠️ {error}")
+                    continue
+                
+                # Display exercise
+                st.markdown(f"**Chọn từ có âm `{result['letter']}` phát âm khác:**")
+                
+                # Display options in a nice format
+                options = ['A', 'B', 'C', 'D']
+                cols = st.columns(4)
+                
+                for i, (option, row) in enumerate(zip(options, result['words'].itertuples())):
+                    with cols[i]:
+                        word = row.Từ_vựng if hasattr(row, 'Từ_vựng') else row._1
+                        ipa = row.Phiên_âm_IPA if hasattr(row, 'Phiên_âm_IPA') else row._2
+                        sound = row.Âm_phân_tích if hasattr(row, 'Âm_phân_tích') else row._3
+                        
+                        # Highlight the letter being tested
+                        highlighted_word = word.replace(result['letter'], f"**{result['letter']}**")
+                        
+                        st.markdown(f"""
+                        **{option}.** {highlighted_word}  
+                        `{ipa}`
+                        """)
+                        
+                        # Show sound analysis if answer is revealed
+                        if show_answer:
+                            if i + 1 == result['correct_answer']:
+                                st.success(f"✅ Đáp án: `{sound}`")
+                            else:
+                                st.info(f"`{sound}`")
+                
+                # Show answer explanation
+                if show_answer:
+                    st.markdown("---")
+                    correct_letter = options[result['correct_answer'] - 1]
+                    st.success(f"""
+                    🎯 **Đáp án: {correct_letter}**
+                    
+                    - **3 từ có âm `{result['main_sound']}`** (cùng nhóm)
+                    - **1 từ có âm `{result['different_sound']}`** (khác biệt)
+                    """)
+                
+                if exercise_num < exercise_count - 1:
+                    st.markdown("---")
+    
+    # Instructions
+    with st.expander("📖 Hướng dẫn sử dụng"):
+        st.markdown("""
+        ### Cách sử dụng:
+        1. **Chọn loại âm** muốn luyện tập (monophthong, diphthong, v.v.)
+        2. **Chọn số bài tập** muốn tạo
+        3. **Bấm "Tạo bài tập mới"** để sinh bài tập tự động
+        4. **Tích "Hiển thị đáp án"** nếu muốn xem kết quả
+        
+        ### Cách làm bài:
+        - Tìm từ có phần **in đậm** phát âm khác với 3 từ còn lại
+        - Mỗi bài có 3 từ cùng âm và 1 từ khác âm
+        - Dựa vào phiên âm IPA để phân biệt
+        """)
+
+if __name__ == "__main__":
+    main()
